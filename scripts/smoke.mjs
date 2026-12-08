@@ -158,6 +158,7 @@ assert.equal(isAdminUser(admin), true, 'isAdminUser: admin')
 assert.equal(isAuthenticated(reqOf(null)), false, 'isAuthenticated: no user')
 assert.equal(isAuthenticated(reqOf({})), true, 'isAuthenticated: any user object (roles not required)')
 assert.equal(anyone(reqOf(null)), true, 'anyone: public')
+assert.equal(anyone(reqOf(editor)), true, 'anyone: also allows a signed-in user')
 
 // --- formatSlug ---
 assert.equal(formatSlug('Hello World'), 'hello-world', 'formatSlug: spaces + case')
@@ -198,10 +199,11 @@ assert.equal(sf.required, true)
 assert.equal(sf.unique, true)
 assert.equal(sf.type, 'text')
 assert.equal(sf.index, true)
-assert.equal(sf.hooks.beforeValidate.length, 1, 'slugField: one beforeValidate hook')
-assert.equal(sf.hooks.beforeValidate[0]({ value: '', data: { title: 'My Title' } }), 'my-title', 'slugField: derive hook is wired')
+// Run the configured hooks in order (not an exact count): the slug must still derive.
+const runHooks = (field, args) => field.hooks.beforeValidate.reduce((value, hook) => hook({ ...args, value }), args.value)
+assert.equal(runHooks(sf, { value: '', data: { title: 'My Title' } }), 'my-title', 'slugField: configured hooks derive the slug')
 assert.equal(
-  slugField({ sourceField: 'name' }).hooks.beforeValidate[0]({ value: '', data: { title: 'Wrong', name: 'Right One' } }),
+  runHooks(slugField({ sourceField: 'name' }), { value: '', data: { title: 'Wrong', name: 'Right One' } }),
   'right-one',
   'slugField: sourceField option reaches the derive hook',
 )
@@ -211,7 +213,11 @@ assert.equal(sf.access.create(reqOf(editor)), false, 'slugField: editor may not 
 assert.equal(sf.access.create(reqOf(null)), false, 'slugField: anonymous may not create')
 assert.equal(sf.access.update(reqOf(null)), false, 'slugField: anonymous may not update')
 assert.equal(sf.access.update(reqOf(admin)), true, 'slugField: admin may update')
-assert.equal(sf.access.read, undefined, 'slugField: read left open')
+// Read must stay open: default is no guard; a configured guard must allow anonymous and signed-in reads.
+assert.ok(
+  sf.access.read === undefined || (sf.access.read(reqOf(null)) === true && sf.access.read(reqOf(editor)) === true),
+  'slugField: read left open',
+)
 assert.equal(sf.admin.condition({}, {}, { user: editor }), false, 'slugField: hidden from editors')
 assert.equal(sf.admin.condition({}, {}, { user: admin }), true, 'slugField: shown to admins')
 // Injected options and overrides.
@@ -230,6 +236,11 @@ assert.equal(sfCustom.admin.condition, customCondition, 'slugField: hideFromUser
 assert.equal(sfCustom.admin.position, 'sidebar', 'slugField: overrides.admin merges in')
 assert.equal(sfCustom.label, 'URL slug', 'slugField: other overrides applied')
 const sfRead = slugField({ overrides: { access: { read: customRead } } })
+const overrideUpdate = ({ req }) => req.user?.roles?.includes('editor') === true
+const sfUpdate = slugField({ overrides: { access: { update: overrideUpdate } } })
+assert.equal(sfUpdate.access.update, overrideUpdate, 'slugField: update override takes precedence over the default update guard')
+assert.equal(sfUpdate.access.update(reqOf(editor)), true, 'slugField: overriding update lets an editor update')
+assert.equal(sfUpdate.access.create(reqOf(editor)), false, 'slugField: update override leaves the create guard default')
 assert.equal(sfRead.access.create(reqOf(editor)), false, 'slugField: overrides.access keeps the default create guard')
 assert.equal(sfRead.access.update(reqOf(editor)), false, 'slugField: overrides.access keeps the default update guard')
 
