@@ -30,12 +30,15 @@ const isNonBlank = (val: unknown): val is string => typeof val === 'string' && v
  * The `beforeChange` pass. It runs after field access, so for a non-admin the submitted
  * slug is already gone. It never replaces a slug the document already has:
  * 1. a nonblank value (admin input, the stored slug, or the `beforeValidate` result) is kept;
+ *    a blank that an authorized write sent itself (it differs from the stored value) is not
+ *    replaced either: it goes on to validation, so `required` rejects it;
  * 2. else the current stored slug (`previousValue`) is kept. A version restore skips
  *    Payload's stored-value fallback, so this keeps an editor's restore from re-deriving
  *    the slug from the restored (older) title;
  * 3. else, on an update of a drafts-enabled collection, the published document's slug is
  *    kept. The stored doc here is the latest draft, which can lack a slug (legacy drafts)
- *    while the published row has one;
+ *    while the published row has one. It is read through the database adapter, so no
+ *    collection read hooks run and `req` is not changed;
  * 4. only a document that never had a slug derives one from `sourceField`.
  */
 export const keepOrDeriveSlug =
@@ -43,16 +46,14 @@ export const keepOrDeriveSlug =
   async (args) => {
     const { value, previousValue, operation, collection, originalDoc, data, field, req } = args
     if (isNonBlank(value)) return value
+    if (value !== undefined && value !== previousValue) return deriveSlug(sourceField)(args)
     if (isNonBlank(previousValue)) return previousValue
     const id = originalDoc?.id ?? data?.id
     if (operation === 'update' && collection?.versions?.drafts && id != null) {
-      const published = await req.payload.findByID({
+      const published = await req.payload.db.findOne({
         collection: collection.slug,
-        id,
-        draft: false,
-        depth: 0,
-        overrideAccess: true,
-        disableErrors: true,
+        where: { id: { equals: id } },
+        locale: req.locale ?? undefined,
         req,
       })
       const name = 'name' in field && field.name ? field.name : 'slug'

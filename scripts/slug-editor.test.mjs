@@ -55,7 +55,7 @@ const save = async ({ slugOptions, operation, user, data, doc = {} }) => {
     locale: undefined,
     context: {},
     // No stored rows here, so there is no published document to read a slug from.
-    payload: { config, findByID: async () => null },
+    payload: { config, db: { findOne: async () => null } },
     t: (key) => key,
   }
   const id = doc.id
@@ -176,6 +176,14 @@ test('admin may change the slug on update', async () => {
   const { data, errors } = await save({ operation: 'update', user: admin, data: { slug: 'new-slug' }, doc })
   assert.deepEqual(errors, [])
   assert.equal(data.slug, 'new-slug')
+})
+
+test('admin who clears the slug with a title that gives no slug fails validation (old slug not kept)', async () => {
+  const doc = { id: 11, title: 'Hello World', slug: 'hello-world', _status: 'published' }
+  const { data, errors } = await save({ operation: 'update', user: admin, data: { title: '!!!', slug: '' }, doc })
+  assert.equal(data.slug, '')
+  assert.equal(errors.length, 1)
+  assert.match(errors[0], /^slug: /)
 })
 
 test('sourceField option: editor create derives from the named field', async () => {
@@ -301,7 +309,7 @@ const memdb = () => {
   }
 }
 
-const opsPayload = async () => {
+const opsPayload = async ({ postsHooks } = {}) => {
   const db = memdb()
   const config = await buildConfig({
     secret: 'test-secret',
@@ -317,6 +325,7 @@ const opsPayload = async () => {
         slug: 'posts',
         access: { read: () => true, create: () => true, update: () => true, readVersions: () => true },
         versions: { drafts: true },
+        hooks: postsHooks,
         fields: [{ name: 'title', type: 'text' }, slugField()],
       },
     ],
@@ -369,8 +378,8 @@ test('ops: admin restore keeps the restored version\'s slug', async () => {
   assert.equal(ops.published(id).slug, 'prior-title')
 })
 
-test('ops: editor publish of a legacy slugless draft keeps the published slug', async () => {
-  const ops = await opsPayload()
+/** A published post (slug `current-url`) whose latest version is a slugless draft. */
+const legacySluglessDraft = async (ops) => {
   const { payload, as, published } = ops
   const doc = await payload.create({ ...as(admin), data: { title: 'Current Title', slug: 'current-url', _status: 'published' } })
   // A draft saved before this fix: the editor's save dropped the slug. Written straight to
@@ -383,10 +392,49 @@ test('ops: editor publish of a legacy slugless draft keeps the published slug', 
     updatedAt: new Date(Date.now() + 1000).toISOString(),
   })
   assert.equal(ops.latestVersion(doc.id).slug, undefined, 'setup: the latest draft has no slug')
+  assert.equal(published(doc.id).slug, 'current-url', 'setup: the published row has the slug')
+  return doc
+}
+
+test('ops: editor publish of a legacy slugless draft keeps the published slug', async () => {
+  const ops = await opsPayload()
+  const { payload, as, published } = ops
+  const doc = await legacySluglessDraft(ops)
   const result = await payload.update({ ...as(editor), id: doc.id, data: { _status: 'published' } })
   assert.equal(result.title, 'Prior Title', 'the draft was published')
   assert.equal(result.slug, 'current-url')
   assert.equal(published(doc.id).slug, 'current-url')
+})
+
+test('ops: a read hook that rewrites the slug does not change the kept published slug', async () => {
+  const ops = await opsPayload({ postsHooks: { afterRead: [({ doc }) => ({ ...doc, slug: 'read-only-alias' })] } })
+  const doc = await legacySluglessDraft(ops)
+  await ops.payload.update({ ...ops.as(editor), id: doc.id, data: { _status: 'published' } })
+  assert.equal(ops.published(doc.id).slug, 'current-url')
+})
+
+test('ops: a throwing read hook does not stop an editor publish', async () => {
+  const ops = await opsPayload({
+    postsHooks: {
+      beforeOperation: [({ args, operation }) => {
+        if (operation === 'read') throw new Error('reads blocked')
+        return args
+      }],
+    },
+  })
+  const doc = await legacySluglessDraft(ops)
+  const result = await ops.payload.update({ ...ops.as(editor), id: doc.id, data: { _status: 'published' } })
+  assert.equal(result.slug, 'current-url')
+  assert.equal(ops.published(doc.id).slug, 'current-url')
+})
+
+test('ops: the published-slug lookup leaves req.query.depth unchanged', async () => {
+  const seen = []
+  const ops = await opsPayload({ postsHooks: { afterChange: [({ req }) => { seen.push(req.query?.depth) }] } })
+  const doc = await legacySluglessDraft(ops)
+  seen.length = 0
+  await ops.payload.update({ ...ops.as(editor), id: doc.id, data: { _status: 'published' }, depth: 2 })
+  assert.deepEqual(seen, [2])
 })
 
 test('ops: editor publish of a document that never had a slug derives one', async () => {
