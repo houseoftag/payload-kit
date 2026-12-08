@@ -129,12 +129,18 @@ assert.equal(hasRole(admin, 'admin'), true, 'hasRole: user with the role')
 assert.equal(hasRole(both, 'admin'), true, 'hasRole: role found among several')
 assert.equal(hasRole(admin, 'Admin'), false, 'hasRole: role match is case-sensitive')
 assert.equal(hasRole({ roles: ['custom'] }, 'custom'), true, 'hasRole: any role string')
+// Exact match only: a role name that merely contains, starts, or is contained in the wanted role must not pass.
+assert.equal(hasRole({ roles: ['administrator'] }, 'admin'), false, 'hasRole: longer role that starts with the wanted role')
+assert.equal(hasRole({ roles: ['superadmin'] }, 'admin'), false, 'hasRole: longer role that ends with the wanted role')
+assert.equal(hasRole({ roles: ['adm'] }, 'admin'), false, 'hasRole: shorter role that is a prefix of the wanted role')
+assert.equal(hasRole({ roles: [''] }, 'admin'), false, 'hasRole: empty-string role')
 
 assert.equal(isAdmin(reqOf(null)), false, 'isAdmin: no user')
 assert.equal(isAdmin(reqOf(editor)), false, 'isAdmin: editor')
 assert.equal(isAdmin(reqOf({ email: 'x@y.z' })), false, 'isAdmin: user with no roles field')
 assert.equal(isAdmin(reqOf(admin)), true, 'isAdmin: admin')
 assert.equal(isAdmin(reqOf(both)), true, 'isAdmin: admin among several roles')
+assert.equal(isAdmin(reqOf({ roles: ['administrator', 'superadmin', 'adm'] })), false, 'isAdmin: near-miss role names')
 
 assert.equal(isAdminOrEditor(reqOf(null)), false, 'isAdminOrEditor: no user')
 assert.equal(isAdminOrEditor(reqOf({ roles: ['viewer'] })), false, 'isAdminOrEditor: other role')
@@ -177,14 +183,54 @@ assert.equal(derive({ value: 'Keep/This', data: { title: 'Other' } }), 'Keep/Thi
 assert.equal(derive({ value: '', data: { title: 'My Title' } }), 'my-title', 'deriveSlug: derives when blank')
 assert.equal(derive({ value: undefined, data: { title: 'My Title' } }), 'my-title', 'deriveSlug: derives when undefined')
 assert.equal(derive({ value: undefined, data: {} }), undefined, 'deriveSlug: no source -> value passthrough')
+assert.equal(derive({ value: null, data: { title: 'My Title' } }), 'my-title', 'deriveSlug: derives when null')
+assert.equal(derive({ value: '   ', data: { title: 'My Title' } }), 'my-title', 'deriveSlug: whitespace-only value counts as blank')
+assert.equal(derive({ value: undefined, data: undefined }), undefined, 'deriveSlug: no data object -> value passthrough')
+assert.equal(derive({ value: undefined, data: { title: '   ' } }), undefined, 'deriveSlug: whitespace-only source -> value passthrough (not an empty slug)')
+assert.equal(derive({ value: '', data: { title: 42 } }), '', 'deriveSlug: non-string source -> value passthrough')
+assert.equal(deriveSlug('name')({ value: '', data: { title: 'Wrong', name: 'Right One' } }), 'right-one', 'deriveSlug: reads the named source field')
+// CURRENT BEHAVIOR (see the formatSlug note above): a source with no ASCII letters or digits
+// derives an EMPTY slug. Nothing in the hook falls back; only `required: true` rejects it later.
+assert.equal(derive({ value: '', data: { title: '日本' } }), '', 'deriveSlug: non-Latin source derives an empty slug (current behavior)')
 const sf = slugField()
 assert.equal(sf.name, 'slug')
 assert.equal(sf.required, true)
 assert.equal(sf.unique, true)
+assert.equal(sf.type, 'text')
+assert.equal(sf.index, true)
+assert.equal(sf.hooks.beforeValidate.length, 1, 'slugField: one beforeValidate hook')
+assert.equal(sf.hooks.beforeValidate[0]({ value: '', data: { title: 'My Title' } }), 'my-title', 'slugField: derive hook is wired')
+assert.equal(
+  slugField({ sourceField: 'name' }).hooks.beforeValidate[0]({ value: '', data: { title: 'Wrong', name: 'Right One' } }),
+  'right-one',
+  'slugField: sourceField option reaches the derive hook',
+)
 assert.equal(sf.access.create(reqOf(admin)), true, 'slugField: admin may create')
 assert.equal(sf.access.update(reqOf(editor)), false, 'slugField: editor may not update')
+assert.equal(sf.access.create(reqOf(editor)), false, 'slugField: editor may not create')
+assert.equal(sf.access.create(reqOf(null)), false, 'slugField: anonymous may not create')
+assert.equal(sf.access.update(reqOf(null)), false, 'slugField: anonymous may not update')
+assert.equal(sf.access.update(reqOf(admin)), true, 'slugField: admin may update')
 assert.equal(sf.access.read, undefined, 'slugField: read left open')
 assert.equal(sf.admin.condition({}, {}, { user: editor }), false, 'slugField: hidden from editors')
 assert.equal(sf.admin.condition({}, {}, { user: admin }), true, 'slugField: shown to admins')
+// Injected options and overrides.
+const customGuard = () => true
+const customCondition = () => true
+const customRead = () => true
+const sfCustom = slugField({
+  access: customGuard,
+  hideFromUser: customCondition,
+  overrides: { label: 'URL slug', admin: { position: 'sidebar' }, access: { read: customRead } },
+})
+assert.equal(sfCustom.access.create, customGuard, 'slugField: access option guards create')
+assert.equal(sfCustom.access.update, customGuard, 'slugField: access option guards update')
+assert.equal(sfCustom.access.read, customRead, 'slugField: overrides.access merges in (read added)')
+assert.equal(sfCustom.admin.condition, customCondition, 'slugField: hideFromUser option used as admin.condition')
+assert.equal(sfCustom.admin.position, 'sidebar', 'slugField: overrides.admin merges in')
+assert.equal(sfCustom.label, 'URL slug', 'slugField: other overrides applied')
+const sfRead = slugField({ overrides: { access: { read: customRead } } })
+assert.equal(sfRead.access.create(reqOf(editor)), false, 'slugField: overrides.access keeps the default create guard')
+assert.equal(sfRead.access.update(reqOf(editor)), false, 'slugField: overrides.access keeps the default update guard')
 
 console.log('✓ smoke: all assertions passed')
