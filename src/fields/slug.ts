@@ -41,9 +41,16 @@ export interface SlugFieldOptions {
 
 /**
  * Shared slug field: required + unique, AUTO-DERIVED from `sourceField` when blank,
- * generated server-side via a `beforeValidate` hook so the required field validates
- * even though editors never supply it. Editors are kept out via `admin.condition`
- * (UI-only) plus an admin-only write guard (the actual enforcement).
+ * generated server-side so the required field validates even though editors never
+ * supply it. Editors are kept out via `admin.condition` (UI-only) plus an admin-only
+ * write guard (the actual enforcement).
+ *
+ * The derive hook runs twice. Payload runs a field's `beforeValidate` hooks BEFORE its
+ * create/update access, so for a non-admin the access guard deletes the value that
+ * `beforeValidate` derived (and the stored slug, if any, is restored as the fallback).
+ * The `beforeChange` pass runs after access, so a blank slug is derived again from the
+ * source field and written. An editor still cannot choose the slug: whatever they send is
+ * deleted by the guard first, and an existing slug is never replaced.
  */
 export const slugField = ({
   sourceField = 'title',
@@ -72,6 +79,7 @@ export const slugField = ({
     },
     hooks: {
       beforeValidate: [deriveSlug(sourceField)],
+      beforeChange: [deriveSlug(sourceField)],
       ...hooks,
     },
   } as TextField
