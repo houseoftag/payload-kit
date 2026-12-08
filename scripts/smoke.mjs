@@ -8,7 +8,19 @@ import {
   createPreview,
   mediaCollection,
   withRowLabels,
+  formatSlug,
+  deriveSlug,
+  slugField,
 } from '../dist/index.js'
+import {
+  hasRole,
+  isAuthenticated,
+  isAdmin,
+  isAdminOrEditor,
+  isAdminFieldLevel,
+  isAdminUser,
+  anyone,
+} from '../dist/access/index.js'
 
 const routes = defineRoutes({
   trailingSlash: true,
@@ -99,5 +111,80 @@ assert.deepEqual(labelled[0].admin.components.Label.clientProps, { typeLabels: {
 const noSlash = defineRoutes({ trailingSlash: false, routes: { pages: { prefix: '', rootSlug: 'home' } } })
 assert.equal(noSlash.href('pages', 'about'), '/about', 'trailingSlash:false honored')
 assert.equal(noSlash.href('pages', 'home'), '/', 'root still /')
+
+// --- access guards: hasRole + the guards built on it ---
+const admin = { roles: ['admin'] }
+const editor = { roles: ['editor'] }
+const both = { roles: ['editor', 'admin'] }
+const reqOf = (user) => ({ req: { user } })
+
+assert.equal(hasRole(null, 'admin'), false, 'hasRole: null user')
+assert.equal(hasRole(undefined, 'admin'), false, 'hasRole: undefined user')
+assert.equal(hasRole('admin', 'admin'), false, 'hasRole: non-object user')
+assert.equal(hasRole({}, 'admin'), false, 'hasRole: missing roles field')
+assert.equal(hasRole({ roles: 'admin' }, 'admin'), false, 'hasRole: roles must be an array, not a string')
+assert.equal(hasRole({ roles: [] }, 'admin'), false, 'hasRole: empty roles array')
+assert.equal(hasRole(editor, 'admin'), false, 'hasRole: user without the role')
+assert.equal(hasRole(admin, 'admin'), true, 'hasRole: user with the role')
+assert.equal(hasRole(both, 'admin'), true, 'hasRole: role found among several')
+assert.equal(hasRole(admin, 'Admin'), false, 'hasRole: role match is case-sensitive')
+assert.equal(hasRole({ roles: ['custom'] }, 'custom'), true, 'hasRole: any role string')
+
+assert.equal(isAdmin(reqOf(null)), false, 'isAdmin: no user')
+assert.equal(isAdmin(reqOf(editor)), false, 'isAdmin: editor')
+assert.equal(isAdmin(reqOf({ email: 'x@y.z' })), false, 'isAdmin: user with no roles field')
+assert.equal(isAdmin(reqOf(admin)), true, 'isAdmin: admin')
+assert.equal(isAdmin(reqOf(both)), true, 'isAdmin: admin among several roles')
+
+assert.equal(isAdminOrEditor(reqOf(null)), false, 'isAdminOrEditor: no user')
+assert.equal(isAdminOrEditor(reqOf({ roles: ['viewer'] })), false, 'isAdminOrEditor: other role')
+assert.equal(isAdminOrEditor(reqOf(editor)), true, 'isAdminOrEditor: editor')
+assert.equal(isAdminOrEditor(reqOf(admin)), true, 'isAdminOrEditor: admin')
+
+assert.equal(isAdminFieldLevel(reqOf(null)), false, 'isAdminFieldLevel: no user')
+assert.equal(isAdminFieldLevel(reqOf(editor)), false, 'isAdminFieldLevel: editor')
+assert.equal(isAdminFieldLevel(reqOf(admin)), true, 'isAdminFieldLevel: admin')
+
+assert.equal(isAdminUser(null), false, 'isAdminUser: null')
+assert.equal(isAdminUser(editor), false, 'isAdminUser: editor')
+assert.equal(isAdminUser(admin), true, 'isAdminUser: admin')
+
+assert.equal(isAuthenticated(reqOf(null)), false, 'isAuthenticated: no user')
+assert.equal(isAuthenticated(reqOf({})), true, 'isAuthenticated: any user object (roles not required)')
+assert.equal(anyone(reqOf(null)), true, 'anyone: public')
+
+// --- formatSlug ---
+assert.equal(formatSlug('Hello World'), 'hello-world', 'formatSlug: spaces + case')
+assert.equal(formatSlug('  Hello   World  '), 'hello-world', 'formatSlug: trims and collapses whitespace')
+assert.equal(formatSlug('Hello, World!'), 'hello-world', 'formatSlug: punctuation dropped')
+assert.equal(formatSlug('a/b/c'), 'abc', 'formatSlug: slashes dropped (not turned into hyphens)')
+assert.equal(formatSlug('snake_case_name'), 'snake-case-name', 'formatSlug: underscores -> hyphens')
+assert.equal(formatSlug('a--b---c'), 'a-b-c', 'formatSlug: repeated dashes collapsed')
+assert.equal(formatSlug('a - b'), 'a-b', 'formatSlug: spaced dash collapses to one hyphen')
+assert.equal(formatSlug('--leading and trailing--'), 'leading-and-trailing', 'formatSlug: edge dashes trimmed')
+assert.equal(formatSlug('Version 2.0'), 'version-20', 'formatSlug: dot dropped')
+assert.equal(formatSlug(''), '', 'formatSlug: empty string')
+assert.equal(formatSlug('   '), '', 'formatSlug: whitespace only')
+assert.equal(formatSlug('!!!'), '', 'formatSlug: punctuation only')
+// CURRENT BEHAVIOR (possible bug, documented not fixed): accented and non-Latin letters are
+// DROPPED, not transliterated, because the punctuation regex uses \w (ASCII-only).
+assert.equal(formatSlug('Café Münster'), 'caf-mnster', 'formatSlug: accents dropped, not transliterated (current behavior)')
+assert.equal(formatSlug('日本'), '', 'formatSlug: non-Latin text yields empty slug (current behavior)')
+
+// --- deriveSlug / slugField ---
+const derive = deriveSlug('title')
+assert.equal(derive({ value: 'Keep/This', data: { title: 'Other' } }), 'Keep/This', 'deriveSlug: existing value untouched')
+assert.equal(derive({ value: '', data: { title: 'My Title' } }), 'my-title', 'deriveSlug: derives when blank')
+assert.equal(derive({ value: undefined, data: { title: 'My Title' } }), 'my-title', 'deriveSlug: derives when undefined')
+assert.equal(derive({ value: undefined, data: {} }), undefined, 'deriveSlug: no source -> value passthrough')
+const sf = slugField()
+assert.equal(sf.name, 'slug')
+assert.equal(sf.required, true)
+assert.equal(sf.unique, true)
+assert.equal(sf.access.create(reqOf(admin)), true, 'slugField: admin may create')
+assert.equal(sf.access.update(reqOf(editor)), false, 'slugField: editor may not update')
+assert.equal(sf.access.read, undefined, 'slugField: read left open')
+assert.equal(sf.admin.condition({}, {}, { user: editor }), false, 'slugField: hidden from editors')
+assert.equal(sf.admin.condition({}, {}, { user: admin }), true, 'slugField: shown to admins')
 
 console.log('✓ smoke: all assertions passed')
