@@ -24,6 +24,44 @@ export const deriveSlug =
     return typeof source === 'string' && source.trim() !== '' ? formatSlug(source) : value
   }
 
+const isNonBlank = (val: unknown): val is string => typeof val === 'string' && val.trim() !== ''
+
+/**
+ * The `beforeChange` pass. It runs after field access, so for a non-admin the submitted
+ * slug is already gone. It never replaces a slug the document already has:
+ * 1. a nonblank value (admin input, the stored slug, or the `beforeValidate` result) is kept;
+ * 2. else the current stored slug (`previousValue`) is kept. A version restore skips
+ *    Payload's stored-value fallback, so this keeps an editor's restore from re-deriving
+ *    the slug from the restored (older) title;
+ * 3. else, on an update of a drafts-enabled collection, the published document's slug is
+ *    kept. The stored doc here is the latest draft, which can lack a slug (legacy drafts)
+ *    while the published row has one;
+ * 4. only a document that never had a slug derives one from `sourceField`.
+ */
+export const keepOrDeriveSlug =
+  (sourceField: string): FieldHook =>
+  async (args) => {
+    const { value, previousValue, operation, collection, originalDoc, data, field, req } = args
+    if (isNonBlank(value)) return value
+    if (isNonBlank(previousValue)) return previousValue
+    const id = originalDoc?.id ?? data?.id
+    if (operation === 'update' && collection?.versions?.drafts && id != null) {
+      const published = await req.payload.findByID({
+        collection: collection.slug,
+        id,
+        draft: false,
+        depth: 0,
+        overrideAccess: true,
+        disableErrors: true,
+        req,
+      })
+      const name = 'name' in field && field.name ? field.name : 'slug'
+      const publishedSlug = (published as Record<string, unknown> | null)?.[name]
+      if (isNonBlank(publishedSlug)) return publishedSlug
+    }
+    return deriveSlug(sourceField)(args)
+  }
+
 export interface SlugFieldOptions {
   /** Sibling field the slug derives from when left blank (default `title`). */
   sourceField?: string
@@ -48,9 +86,11 @@ export interface SlugFieldOptions {
  * The derive hook runs twice. Payload runs a field's `beforeValidate` hooks BEFORE its
  * create/update access, so for a non-admin the access guard deletes the value that
  * `beforeValidate` derived (and the stored slug, if any, is restored as the fallback).
- * The `beforeChange` pass runs after access, so a blank slug is derived again from the
- * source field and written. An editor still cannot choose the slug: whatever they send is
- * deleted by the guard first, and an existing slug is never replaced.
+ * The `beforeChange` pass (`keepOrDeriveSlug`) runs after access. It keeps the slug the
+ * document already has (stored, or published when the latest draft lacks one) and derives
+ * one only for a document that never had a slug. An editor still cannot choose or change
+ * the slug: whatever they send is deleted by the guard first, and an existing slug is
+ * never replaced, also on a version restore or the publish of a slugless draft.
  */
 export const slugField = ({
   sourceField = 'title',
@@ -79,7 +119,7 @@ export const slugField = ({
     },
     hooks: {
       beforeValidate: [deriveSlug(sourceField)],
-      beforeChange: [deriveSlug(sourceField)],
+      beforeChange: [keepOrDeriveSlug(sourceField)],
       ...hooks,
     },
   } as TextField
