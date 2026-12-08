@@ -200,10 +200,18 @@ assert.equal(sf.unique, true)
 assert.equal(sf.type, 'text')
 assert.equal(sf.index, true)
 // Run the configured hooks in order (not an exact count): the slug must still derive.
-const runHooks = (field, args) => field.hooks.beforeValidate.reduce((value, hook) => hook({ ...args, value }), args.value)
-assert.equal(runHooks(sf, { value: '', data: { title: 'My Title' } }), 'my-title', 'slugField: configured hooks derive the slug')
+// Like Payload: hooks run in order, may be async, and `undefined` keeps the previous value.
+const runHooks = async (field, args) => {
+  let value = args.value
+  for (const hook of field.hooks.beforeValidate) {
+    const next = await hook({ ...args, value })
+    if (next !== undefined) value = next
+  }
+  return value
+}
+assert.equal(await runHooks(sf, { value: '', data: { title: 'My Title' } }), 'my-title', 'slugField: configured hooks derive the slug')
 assert.equal(
-  runHooks(slugField({ sourceField: 'name' }), { value: '', data: { title: 'Wrong', name: 'Right One' } }),
+  await runHooks(slugField({ sourceField: 'name' }), { value: '', data: { title: 'Wrong', name: 'Right One' } }),
   'right-one',
   'slugField: sourceField option reaches the derive hook',
 )
@@ -215,7 +223,8 @@ assert.equal(sf.access.update(reqOf(null)), false, 'slugField: anonymous may not
 assert.equal(sf.access.update(reqOf(admin)), true, 'slugField: admin may update')
 // Read must stay open: default is no guard; a configured guard must allow anonymous and signed-in reads.
 assert.ok(
-  sf.access.read === undefined || (sf.access.read(reqOf(null)) === true && sf.access.read(reqOf(editor)) === true),
+  sf.access.read === undefined ||
+    ((await sf.access.read(reqOf(null))) === true && (await sf.access.read(reqOf(editor))) === true),
   'slugField: read left open',
 )
 assert.equal(sf.admin.condition({}, {}, { user: editor }), false, 'slugField: hidden from editors')
