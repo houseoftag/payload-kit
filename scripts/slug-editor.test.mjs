@@ -34,7 +34,7 @@ const configFor = async (slugOptions) => {
     collections: [
       {
         slug: 'posts',
-        versions: { drafts: true },
+        versions: { drafts: { autosave: true } }, // as the kit's plugin sets it (src/plugin/index.ts)
         fields: [{ name: 'title', type: 'text' }, { name: 'name', type: 'text' }, slugField(slugOptions)],
       },
     ],
@@ -290,7 +290,11 @@ const memdb = () => {
         countVersions: async ({ collection, where }) => ({ totalDocs: v(collection).filter((d) => match(d, where)).length }),
         createVersion: async ({ collectionSlug, parent, versionData, autosave, createdAt, updatedAt }) => {
           for (const row of v(collectionSlug)) if (row.parent == parent) row.latest = false
-          const row = { id: ++seq, parent, version: structuredClone(versionData), autosave: Boolean(autosave), latest: true, createdAt: createdAt ?? now(), updatedAt: updatedAt ?? now() }
+          const row = { id: ++seq, parent, version: structuredClone(versionData), latest: true, createdAt: createdAt ?? now(), updatedAt: updatedAt ?? now() }
+          // Payload adds the `autosave` column only when the collection turns autosave on
+          // (`versions/buildCollectionFields.js`). With `drafts: true` the real table has no such
+          // column, and an autosave then never updates a version in place. Store it the same way.
+          if (typeof payload.collections[collectionSlug].config.versions?.drafts?.autosave === 'object') row.autosave = Boolean(autosave)
           v(collectionSlug).push(row)
           return structuredClone(row)
         },
@@ -328,7 +332,7 @@ const opsPayload = async ({ postsHooks } = {}) => {
       {
         slug: 'posts',
         access: { read: () => true, create: () => true, update: () => true, readVersions: () => true },
-        versions: { drafts: true },
+        versions: { drafts: { autosave: true } }, // as the kit's plugin sets it (src/plugin/index.ts)
         hooks: postsHooks,
         fields: [{ name: 'title', type: 'text' }, slugField()],
       },
@@ -464,6 +468,20 @@ test('ops: editor update and autosave cannot change an existing slug', async () 
   assert.equal(published(doc.id).slug, 'kept')
   await payload.update({ ...as(editor), id: doc.id, data: { title: 'Newer', slug: 'hijacked' }, draft: true, autosave: true })
   assert.equal(latestVersion(doc.id).slug, 'kept')
+})
+
+test('harness: the test collection matches the kit config and the real autosave schema', async () => {
+  // Payload 3.85.1 turns autosave off for `drafts: true`; the plugin sets `drafts.autosave`
+  // (src/plugin/index.ts). Without the object, no `autosave` column exists, an autosave never
+  // updates a version in place, and the in-place tests would not cover the real path.
+  const { payload, db, as } = await opsPayload()
+  const drafts = payload.collections.posts.config.versions.drafts
+  assert.equal(typeof drafts.autosave, 'object', 'the posts collection has autosave on')
+  const doc = await payload.create({ ...as(editor), data: { title: 'Hello' } })
+  await payload.update({ ...as(editor), id: doc.id, data: { title: 'Hello 2' }, draft: true, autosave: true })
+  const rows = db.versions.posts.filter((r) => r.parent == doc.id)
+  assert.ok(rows.every((r) => 'autosave' in r), 'every stored version row has the autosave column')
+  assert.ok(rows.some((r) => r.autosave === true), 'the autosave was stored as an autosave version')
 })
 
 test('ops: consecutive editor autosaves update one version in place and keep the slug', async () => {
