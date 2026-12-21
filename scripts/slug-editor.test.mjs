@@ -238,7 +238,10 @@ const sortDocs = (docs, sort) => {
   if (!key) return docs
   const desc = key.startsWith('-')
   const k = desc ? key.slice(1) : key
-  return [...docs].sort((a, b) => ((get(a, k) > get(b, k) ? 1 : get(a, k) < get(b, k) ? -1 : 0) * (desc ? -1 : 1)))
+  const cmp = (x, y) => (x > y ? 1 : x < y ? -1 : 0)
+  // Two writes in the same millisecond tie on a date key. Row ids only grow, so the id
+  // breaks the tie and the later row still counts as the later one.
+  return [...docs].sort((a, b) => (cmp(get(a, k), get(b, k)) || cmp(a.id, b.id)) * (desc ? -1 : 1))
 }
 
 const memdb = () => {
@@ -294,8 +297,9 @@ const memdb = () => {
         updateVersion: async ({ collection, id, where, versionData }) => {
           const row = v(collection).find((d) => (id != null ? d.id == id : match(d, where)))
           if (!row) return null
-          row.version = structuredClone(versionData)
-          row.updatedAt = now()
+          // Payload passes the whole version row here ({ createdAt, latest, parent, updatedAt,
+          // version }), not only the inner `version` data (`versions/updateLatestVersion.js`).
+          Object.assign(row, structuredClone(versionData), { id: row.id })
           return structuredClone(row)
         },
         deleteVersions: async ({ collection, where }) => {
@@ -460,6 +464,26 @@ test('ops: editor update and autosave cannot change an existing slug', async () 
   assert.equal(published(doc.id).slug, 'kept')
   await payload.update({ ...as(editor), id: doc.id, data: { title: 'Newer', slug: 'hijacked' }, draft: true, autosave: true })
   assert.equal(latestVersion(doc.id).slug, 'kept')
+})
+
+test('ops: consecutive editor autosaves update one version in place and keep the slug', async () => {
+  const { payload, db, as, published, latestVersion } = await opsPayload()
+  const doc = await payload.create({ ...as(admin), data: { title: 'Hello', slug: 'kept', _status: 'published' } })
+  const autosave = (title) =>
+    payload.update({ ...as(editor), id: doc.id, data: { title, slug: 'hijacked' }, draft: true, autosave: true })
+  await autosave('Newer')
+  const rows = db.versions.posts.length
+  // The second autosave takes Payload's in-place path (`db.updateVersion`), not `createVersion`.
+  await autosave('Newest')
+  assert.equal(db.versions.posts.length, rows, 'the second autosave updated the autosave version in place')
+  assert.equal(latestVersion(doc.id).title, 'Newest', 'the second autosave was stored')
+  assert.equal(latestVersion(doc.id).slug, 'kept')
+  // The third autosave reads back the row that the in-place update wrote.
+  await autosave('Newest again')
+  assert.equal(db.versions.posts.length, rows)
+  assert.equal(latestVersion(doc.id).title, 'Newest again')
+  assert.equal(latestVersion(doc.id).slug, 'kept')
+  assert.equal(published(doc.id).slug, 'kept')
 })
 
 test('ops: duplicate still gets a new slug', async () => {
