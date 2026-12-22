@@ -16,6 +16,13 @@ export interface PreviewRouteOptions {
 }
 
 /**
+ * True only for a same-origin path such as `/news/a/`. A browser treats `//host`, `/\host`
+ * (it reads `\` as `/`) and paths with tabs or newlines (it strips them, so `/\t/host`
+ * becomes `//host`) as another host, so those are refused like absolute URLs.
+ */
+const isRelativePath = (path: string): boolean => /^\/(?![/\\])[^\\\u0000-\u001f\u007f]*$/.test(path)
+
+/**
  * Collection-agnostic `/next/preview` GET handler. The consumer's route file becomes:
  *
  *   import config from '@payload-config'
@@ -41,7 +48,7 @@ export const previewRouteHandler = ({
     if (!path) {
       return new Response('Insufficient search params', { status: 404 })
     }
-    if (!path.startsWith('/')) {
+    if (!isRelativePath(path)) {
       return new Response('This endpoint can only be used for relative previews', { status: 500 })
     }
 
