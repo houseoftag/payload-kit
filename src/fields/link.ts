@@ -120,7 +120,9 @@ export const resolveLinks = <T>(node: T, routes: SiteRoutes): T => {
     }
     if (n && typeof n === 'object') {
       const obj = n as Record<string, unknown>
-      if ('linkTo' in obj) {
+      // A custom URL wins: Payload keeps a stale `linkTo` in the data after the editor
+      // switches the radio to "Custom URL" (the field is only hidden).
+      if ('linkTo' in obj && obj.linkType !== 'custom') {
         const fromDoc = linkToHref(obj.linkTo)
         if (fromDoc) obj.href = fromDoc
       }
