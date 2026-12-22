@@ -43,7 +43,7 @@
   "scripts": {
     "build": "tsup && node scripts/verify-dist.mjs",
     "verify-dist": "node scripts/verify-dist.mjs",
-    "test": "node scripts/smoke.mjs",
+    "test": "node scripts/smoke.mjs && node --test scripts/*.test.mjs",
     "clean": "rm -rf dist",
     "typecheck": "tsc --noEmit",
     "prepare": "npm run build",
