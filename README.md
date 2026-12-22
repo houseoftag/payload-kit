@@ -69,7 +69,7 @@ fields: [ /* … */ ...linkField({ routes }) ]
 // In a collection:
 fields: [
   { name: 'title', type: 'text', required: true },
-  slugField(),                  // required + unique, auto-derived from title when blank
+  slugField(),                  // required + unique; follows the title until first publish
   seoField(),                   // admin-only meta + OG image group
 ]
 ```
