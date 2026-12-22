@@ -21,6 +21,9 @@ const write = async (rel, text) => {
   await fs.writeFile(file, text)
 }
 
+// The fixture is outside the package. Older Node 20 versions need its module type.
+await write('package.json', JSON.stringify({ type: 'module' }))
+
 // Shared record of what the stubs saw, reset per request.
 await write('state.js', 'export const state = { redirect: undefined, draft: undefined }\n')
 await write('node_modules/payload/package.json', JSON.stringify({ name: 'payload', type: 'module', exports: './index.js' }))
