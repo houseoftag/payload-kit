@@ -26,7 +26,7 @@ import { slugField } from '../dist/fields/index.js'
 const admin = { id: 1, roles: ['admin'] }
 const editor = { id: 2, roles: ['editor'] }
 
-const configFor = async (slugOptions) => {
+const configFor = async (slugOptions, versions = { drafts: { autosave: true } }) => {
   const config = await buildConfig({
     secret: 'test-secret',
     // Stub adapter: sanitizing a config needs one, but nothing here touches the database.
@@ -34,7 +34,7 @@ const configFor = async (slugOptions) => {
     collections: [
       {
         slug: 'posts',
-        versions: { drafts: { autosave: true } }, // as the kit's plugin sets it (src/plugin/index.ts)
+        versions, // default: as the kit's plugin sets it (src/plugin/index.ts)
         fields: [{ name: 'title', type: 'text' }, { name: 'name', type: 'text' }, slugField(slugOptions)],
       },
     ],
@@ -48,14 +48,14 @@ const configFor = async (slugOptions) => {
  * beforeChange (field hooks, then validation). Returns the data that would be written and
  * the validation errors.
  */
-const save = async ({ slugOptions, operation, user, data, doc = {} }) => {
-  const { config, collection } = await configFor(slugOptions)
+const save = async ({ slugOptions, versions, operation, user, data, doc = {} }) => {
+  const { config, collection } = await configFor(slugOptions, versions)
   const req = {
     user,
     locale: undefined,
     context: {},
     // No stored rows here, so there is no published document to read a slug from.
-    payload: { config, db: { findOne: async () => null } },
+    payload: { config, db: { findOne: async () => null, countVersions: async () => ({ totalDocs: 0 }) } },
     t: (key) => key,
   }
   const id = doc.id
@@ -509,4 +509,153 @@ test('ops: duplicate still gets a new slug', async () => {
   const doc = await payload.create({ ...as(admin), data: { title: 'Hello', slug: 'hello', _status: 'published' } })
   const copy = await payload.duplicate({ ...as(editor), id: doc.id })
   assert.notEqual(copy.slug, 'hello')
+})
+
+// ---------------------------------------------------------------------------------------
+// An auto-generated slug follows the title until the first publication, then stays stable.
+// ---------------------------------------------------------------------------------------
+
+/** An empty draft, then one autosave per title, as the admin screen does while someone types. */
+const typeTitles = async (ops, user, titles) => {
+  const doc = await ops.payload.create({ ...ops.as(user), data: {}, draft: true })
+  const slugs = []
+  for (const title of titles) {
+    // The admin screen sends the whole form, so an admin sends the stored slug back.
+    const slug = ops.latestVersion(doc.id).slug
+    const saved = await ops.payload.update({
+      ...ops.as(user), id: doc.id, data: { title, slug }, draft: true, autosave: true,
+    })
+    slugs.push(saved.slug)
+  }
+  return { id: doc.id, slugs }
+}
+
+for (const [role, user] of [['editor', editor], ['admin', admin]]) {
+  test(`ops: ${role} autosaves follow the title, and publish then freezes the slug`, async () => {
+    const ops = await opsPayload()
+    const { payload, as, published, latestVersion } = ops
+    const { id, slugs } = await typeTitles(ops, user, ['H', 'Hel', 'Hello World'])
+    assert.deepEqual(slugs, ['h', 'hel', 'hello-world'])
+    await payload.update({ ...as(user), id, data: { _status: 'published' } })
+    assert.equal(published(id).slug, 'hello-world')
+    // A later draft, its publish, and a direct publish all keep the public URL.
+    await payload.update({ ...as(user), id, data: { title: 'Renamed' }, draft: true, autosave: true })
+    assert.equal(latestVersion(id).slug, 'hello-world')
+    await payload.update({ ...as(user), id, data: { title: 'Renamed again' }, draft: true, autosave: true })
+    assert.equal(latestVersion(id).slug, 'hello-world')
+    await payload.update({ ...as(user), id, data: { _status: 'published' } })
+    assert.equal(published(id).title, 'Renamed again')
+    assert.equal(published(id).slug, 'hello-world')
+    await payload.update({ ...as(user), id, data: { title: 'Third', _status: 'published' } })
+    assert.equal(published(id).slug, 'hello-world')
+  })
+
+  test(`ops: ${role} title change in the first publish is still followed`, async () => {
+    const ops = await opsPayload()
+    const { id } = await typeTitles(ops, user, ['Working Title'])
+    await ops.payload.update({ ...ops.as(user), id, data: { title: 'Final Title', _status: 'published' } })
+    assert.equal(ops.published(id).slug, 'final-title')
+  })
+
+  test(`ops: ${role} edits after an unpublish keep the published slug`, async () => {
+    const ops = await opsPayload()
+    const { id } = await typeTitles(ops, user, ['Hello'])
+    await ops.payload.update({ ...ops.as(user), id, data: { _status: 'published' } })
+    await ops.payload.update({ ...ops.as(user), id, data: { _status: 'draft' } })
+    assert.equal(ops.published(id)._status, 'draft', 'setup: the document is unpublished')
+    await ops.payload.update({ ...ops.as(user), id, data: { title: 'Other' }, draft: true, autosave: true })
+    assert.equal(ops.latestVersion(id).slug, 'hello')
+  })
+
+  test(`ops: ${role} can empty and retype a draft title`, async () => {
+    const ops = await opsPayload()
+    // Created with a title, so the main row holds a slug although nothing was published.
+    const { id } = await ops.payload.create({ ...ops.as(user), data: { title: 'Hello' }, draft: true })
+    const slugs = []
+    for (const title of ['', 'W', 'World']) {
+      const slug = ops.latestVersion(id).slug
+      await ops.payload.update({ ...ops.as(user), id, data: { title, slug }, draft: true, autosave: true })
+      slugs.push(ops.latestVersion(id).slug)
+    }
+    assert.deepEqual(slugs, [null, 'w', 'world'])
+  })
+}
+
+test('ops: a slug set by an admin on a draft is kept through autosaves by both roles and publish', async () => {
+  const ops = await opsPayload()
+  const { payload, as, published, latestVersion } = ops
+  const { id } = await typeTitles(ops, admin, ['Hello'])
+  await payload.update({ ...as(admin), id, data: { title: 'Hello', slug: 'about/us' }, draft: true, autosave: true })
+  for (const user of [admin, editor]) {
+    for (const title of ['Hello Wor', 'Hello World']) {
+      await payload.update({ ...as(user), id, data: { title }, draft: true, autosave: true })
+      assert.equal(latestVersion(id).slug, 'about/us')
+    }
+  }
+  await payload.update({ ...as(editor), id, data: { title: 'Done', _status: 'published' } })
+  assert.equal(published(id).slug, 'about/us')
+})
+
+test('ops: an admin who clears a manual slug on a draft gets a slug that follows again', async () => {
+  const ops = await opsPayload()
+  const { payload, as, latestVersion } = ops
+  const doc = await payload.create({ ...as(admin), data: { title: 'Hello', slug: 'manual' }, draft: true })
+  await payload.update({ ...as(admin), id: doc.id, data: { title: 'Hello', slug: '' }, draft: true })
+  assert.equal(latestVersion(doc.id).slug, 'hello')
+  await payload.update({ ...as(editor), id: doc.id, data: { title: 'Hello World' }, draft: true })
+  assert.equal(latestVersion(doc.id).slug, 'hello-world')
+})
+
+test('ops: admin publish of a legacy slugless draft keeps the published slug', async () => {
+  const ops = await opsPayload()
+  const doc = await legacySluglessDraft(ops)
+  await ops.payload.update({ ...ops.as(admin), id: doc.id, data: { _status: 'published' } })
+  assert.equal(ops.published(doc.id).slug, 'current-url')
+})
+
+test('ops: publishing a title that gives no slug keeps the draft slug', async () => {
+  const ops = await opsPayload()
+  const { id } = await typeTitles(ops, editor, ['Hello'])
+  await ops.payload.update({ ...ops.as(editor), id, data: { title: '!!!', _status: 'published' } })
+  assert.equal(ops.published(id).slug, 'hello')
+})
+
+test('a collection without drafts is public from the first save, so its slug is stable', async () => {
+  const doc = { id: 12, title: 'Hello', slug: 'hello' }
+  const { data } = await save({ versions: false, operation: 'update', user: editor, data: { title: 'New' }, doc })
+  assert.equal(data.slug, 'hello')
+})
+
+test('a site beforeChange hook runs after the slug hook and does not replace it', async () => {
+  const seen = []
+  const { data } = await save({
+    slugOptions: { overrides: { hooks: { beforeChange: [({ value }) => { seen.push(value); return value }] } } },
+    operation: 'create',
+    user: editor,
+    data: { title: 'Hello World' },
+  })
+  assert.equal(data.slug, 'hello-world')
+  assert.deepEqual(seen, ['hello-world'])
+})
+
+test('ops: an admin form that sends the previous generated slug late does not freeze it', async () => {
+  // Seen in the real admin screen: the next autosave starts before the form shows the slug that
+  // the last one returned, so a newer title arrives with an older slug.
+  const ops = await opsPayload()
+  const { payload, as, published, latestVersion } = ops
+  const { id } = await payload.create({ ...as(admin), data: {}, draft: true })
+  const send = async (title, slug) => {
+    await payload.update({ ...as(admin), id, data: { title, slug }, draft: true, autosave: true })
+    return latestVersion(id).slug
+  }
+  assert.equal(await send('He', null), 'he')
+  assert.equal(await send('Hello', 'he'), 'hello')
+  assert.equal(await send('Hello W', 'he'), 'hello-w') // late: `he` was already replaced
+  assert.equal(await send('', 'hello'), null)
+  assert.equal(await send('New', 'hello-w'), 'new') // late after the title was emptied
+  // The same old slug with an unchanged title is a choice that the admin made.
+  assert.equal(await send('New', 'hello'), 'hello')
+  assert.equal(await send('New Title', 'hello'), 'hello')
+  await payload.update({ ...as(admin), id, data: { _status: 'published' } })
+  assert.equal(published(id).slug, 'hello')
 })
