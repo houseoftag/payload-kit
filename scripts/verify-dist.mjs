@@ -80,13 +80,6 @@ for (const entry of ['index.js', 'fields/index.js', 'access/index.js']) {
   else ok.push(`${entry} imports no next/*`)
 }
 
-// The next entry is allowed (and expected) to import next/* + payload.
-{
-  const imports = importsOf(await read('next/index.js'))
-  if ([...imports].some(NEXT)) ok.push('next/index.js imports next/* (expected)')
-  if (imports.has('payload')) ok.push('next/index.js imports payload (expected)')
-}
-
 for (const line of ok) console.log(`  ✓ ${line}`)
 if (errors.length) {
   console.error('\nDIST VERIFICATION FAILED:')

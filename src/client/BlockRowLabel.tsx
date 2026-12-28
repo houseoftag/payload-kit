@@ -56,5 +56,3 @@ export function BlockRowLabel(props: BlockRowLabelClientProps = {}): React.React
     </span>
   )
 }
-
-export default BlockRowLabel

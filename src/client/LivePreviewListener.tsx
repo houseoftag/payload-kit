@@ -23,5 +23,3 @@ export const LivePreviewListener: React.FC<LivePreviewListenerProps> = ({ server
     />
   )
 }
-
-export default LivePreviewListener
